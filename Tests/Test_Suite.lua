@@ -1630,4 +1630,158 @@ do
     _G.C_Container = savedCContainer
 end
 
+-- 17. Bind on Pickup (BoP) & Non-Auctionable Item Chat Response Tests
+do
+    local savedTSM = _G.TSM_API
+    local savedAuc = _G.Auctionator
+    local savedCItem = _G.C_Item
+    local savedGetItemInfo = _G.GetItemInfo
+    local savedTime17 = Mock.currentTime
+
+    _G.TSM_API = nil
+    _G.Auctionator = nil
+    tocAddonTable.ChatListener.ResetCooldowns()
+    tocAddonTable.Consensus.ResetClaims()
+
+    -- Item fixtures:
+    -- 90101 = Plans: Blessed Plate Belt (BoP recipe, bindType = 1, vendor = 40s / 4000c)
+    -- 90102 = Edgemaster's Handguards (BoE armor, bindType = 2, vendor = 1g 85s / 18500c)
+    -- 90103 = Schematic: Hyper-Radiant Flame Reflector (Unbound recipe, bindType = 0, vendor = 30s / 3000c)
+    -- 90104 = Head of Onyxia (Bound quest item, bindType = 4)
+    -- 90105 = Shredder Operating Manual - Page 1 (Tradeable quest item, classID = 12, bindType = 0, vendor = 2s 50c / 250c)
+    -- 90106 = Account-Bound Tabard (Account bound, bindType = 8)
+    -- 90107 = Cold Uncached BoP Item (uncached initially, loads bindType = 1 asynchronously)
+    local blessedBeltPlansLink = "|cff0070dd|Hitem:90101:0:0:0|h[Plans: Blessed Plate Belt]|h|r"
+    local edgemastersLink = "|cffa335ee|Hitem:90102:0:0:0|h[Edgemaster's Handguards]|h|r"
+    local reflectorSchematicLink = "|cff1eff00|Hitem:90103:0:0:0|h[Schematic: Hyper-Radiant Flame Reflector]|h|r"
+    local onyxiaHeadLink = "|cffa335ee|Hitem:90104:0:0:0|h[Head of Onyxia]|h|r"
+    local shredderPageLink = "|cffffffff|Hitem:90105:0:0:0|h[Shredder Operating Manual - Page 1]|h|r"
+    local accountTabardLink = "|cffe6cc80|Hitem:90106:0:0:0|h[Account-Bound Tabard]|h|r"
+    local coldBoPLink = "|cffa335ee|Hitem:90107:0:0:0|h[Cold Uncached BoP Sword]|h|r"
+
+    local coldCached = false
+
+    _G.C_Item = {
+        IsItemDataCachedByID = function(id)
+            if id == 90107 then
+                return coldCached
+            end
+            return true
+        end,
+        RequestLoadItemDataByID = function(id)
+            -- Simulate async network load (cached flips when test advances)
+        end,
+        GetItemInfo = function(item)
+            local id = tonumber(item) or (type(item) == "string" and tonumber(item:match("item:(%d+)")))
+            if id == 90101 then
+                return "Plans: Blessed Plate Belt", blessedBeltPlansLink, 3, 60, 60, "Recipe", "Blacksmithing", 1, "", 134939, 4000, 9, 4, 1
+            elseif id == 90102 then
+                return "Edgemaster's Handguards", edgemastersLink, 4, 49, 44, "Armor", "Mail", 1, "INVTYPE_HAND", 132958, 18500, 4, 3, 2
+            elseif id == 90103 then
+                return "Schematic: Hyper-Radiant Flame Reflector", reflectorSchematicLink, 2, 58, 0, "Recipe", "Engineering", 1, "", 134941, 3000, 9, 3, 0
+            elseif id == 90104 then
+                return "Head of Onyxia", onyxiaHeadLink, 4, 60, 60, "Quest", "Quest", 1, "", 134154, 0, 12, 0, 4
+            elseif id == 90105 then
+                return "Shredder Operating Manual - Page 1", shredderPageLink, 1, 30, 0, "Quest", "Quest", 1, "", 134329, 250, 12, 0, 0
+            elseif id == 90106 then
+                return "Account-Bound Tabard", accountTabardLink, 7, 1, 0, "Armor", "Miscellaneous", 1, "INVTYPE_TABARD", 135026, 0, 4, 0, 8
+            elseif id == 90107 and coldCached then
+                return "Cold Uncached BoP Sword", coldBoPLink, 4, 60, 60, "Weapon", "Sword", 1, "INVTYPE_WEAPON", 135349, 50000, 2, 7, 1
+            end
+            return nil
+        end,
+    }
+    _G.GetItemInfo = _G.C_Item.GetItemInfo
+
+    -- A. Exact reported scenario: Guild query for ?[Plans: Blessed Plate Belt] responds with "That's BoP you silly goose" (no Vendor tag, no REQ_ITEM)
+    Mock.currentTime = 5000.0
+    local chatBefore17 = #Mock.chatMessages
+    local addonBefore17 = #Mock.addonMessages
+    local timersBefore17 = #Mock.timers
+    tocAddonTable.ChatListener.frame:Trigger("CHAT_MSG_GUILD", "?" .. blessedBeltPlansLink, "The Wzrd")
+
+    local sentReqForBoP = false
+    for i = addonBefore17 + 1, #Mock.addonMessages do
+        if Mock.addonMessages[i].msg == "REQ_ITEM:90101" then
+            sentReqForBoP = true
+        end
+    end
+    Assert(sentReqForBoP == false, "Do not broadcast REQ_ITEM mesh request when item is known BoP")
+
+    local bopBidTimer = Mock.timers[timersBefore17 + 1]
+    Assert(bopBidTimer ~= nil and bopBidTimer.delay <= 0.20, "BoP guild response uses fast Tier 1 consensus delay (beats stale/vendor nodes)")
+    bopBidTimer.callback()
+    Mock.timers[#Mock.timers].callback()
+    Assert(
+        #Mock.chatMessages == chatBefore17 + 1
+            and Mock.chatMessages[#Mock.chatMessages].channel == "GUILD"
+            and Mock.chatMessages[#Mock.chatMessages].msg == "Price check for " .. blessedBeltPlansLink .. ": That's BoP you silly goose",
+        "Guild query ?[Plans: Blessed Plate Belt] responds with exact 'Price check for [Item]: That's BoP you silly goose'"
+    )
+
+    -- B. Whisper query (including stack multiplier x5 and even if stale PCF_DB entry existed)
+    PCF_DB.prices[90101] = { minBuyout = 999999, minBid = 999999, lastUpdated = time(), count = 1, source = "PCF Sniff" }
+    Mock.currentTime = 5010.0
+    local _, whisperBoP = tocAddonTable.ChatListener.DispatchPriceReply(blessedBeltPlansLink, 90101, "WHISPER", "The Wzrd", "BoP_Whisper_1", 5)
+    Assert(
+        whisperBoP == "Price check for " .. blessedBeltPlansLink .. ": That's BoP you silly goose",
+        "Whisper stack query for BoP item responds 'That's BoP you silly goose' even if stale cache entry existed"
+    )
+    PCF_DB.prices[90101] = nil
+
+    -- C. Bound Quest item (bindType = 4) and Account-Bound item (bindType = 8) also respond as BoP
+    local _, questBoP = tocAddonTable.ChatListener.DispatchPriceReply(onyxiaHeadLink, 90104, "WHISPER", "The Wzrd", "BoP_Quest", 1)
+    Assert(
+        questBoP == "Price check for " .. onyxiaHeadLink .. ": That's BoP you silly goose",
+        "Bound quest item (bindType = 4) responds with 'That's BoP you silly goose'"
+    )
+    local _, acctBoP = tocAddonTable.ChatListener.DispatchPriceReply(accountTabardLink, 90106, "WHISPER", "The Wzrd", "BoP_Acct", 1)
+    Assert(
+        acctBoP == "Price check for " .. accountTabardLink .. ": That's BoP you silly goose",
+        "Account-bound item (bindType = 8) responds with 'That's BoP you silly goose'"
+    )
+
+    -- D. BoE item (bindType = 2), Unbound recipe crafting BoP item (bindType = 0), and Tradeable Quest item (bindType = 0) are NOT flagged as BoP
+    local _, boeNoAH = tocAddonTable.ChatListener.DispatchPriceReply(edgemastersLink, 90102, "WHISPER", "The Wzrd", "BoE_NoAH", 1)
+    Assert(
+        boeNoAH == "Price check for " .. edgemastersLink .. ": No AH data {Vendor: 1g 85s}",
+        "BoE item (bindType = 2) with no AH data responds with standard No AH data + Vendor price"
+    )
+    PCF_DB.prices[90103] = { minBuyout = 850000, minBid = 800000, lastUpdated = time(), count = 1, source = "PCF Sniff" }
+    local _, unboundRecipeReply = tocAddonTable.ChatListener.DispatchPriceReply(reflectorSchematicLink, 90103, "WHISPER", "The Wzrd", "Unbound_Recipe", 1)
+    Assert(
+        unboundRecipeReply:find("85g", 1, true) ~= nil and unboundRecipeReply:find("silly goose", 1, true) == nil,
+        "Unbound recipe (bindType = 0) responds with AH price rather than BoP"
+    )
+    PCF_DB.prices[90103] = nil
+
+    local _, tradeableQuestReply = tocAddonTable.ChatListener.DispatchPriceReply(shredderPageLink, 90105, "WHISPER", "The Wzrd", "Tradeable_Quest", 1)
+    Assert(
+        tradeableQuestReply == "Price check for " .. shredderPageLink .. ": No AH data {Vendor: 2s 50c}",
+        "Tradeable quest item (bindType = 0) responds with normal price check instead of BoP"
+    )
+
+    -- E. Cold uncached BoP item on Whisper awaits item data load and responds with BoP once cached
+    Mock.currentTime = 5030.0
+    local chatBeforeCold = #Mock.chatMessages
+    local timersBeforeCold = #Mock.timers
+    tocAddonTable.ChatListener.DispatchPriceReply(coldBoPLink, 90107, "WHISPER", "The Wzrd", "Cold_BoP_Whisper", 1)
+    Assert(#Mock.chatMessages == chatBeforeCold, "Hold whisper briefly when item data is not yet cached on client")
+    coldCached = true
+    Mock.timers[timersBeforeCold + 1].callback()
+    Assert(
+        #Mock.chatMessages == chatBeforeCold + 1
+            and Mock.chatMessages[#Mock.chatMessages].msg == "Price check for " .. coldBoPLink .. ": That's BoP you silly goose",
+        "Cold uncached BoP whisper resolves to 'That's BoP you silly goose' once item data loads"
+    )
+
+    _G.TSM_API = savedTSM
+    _G.Auctionator = savedAuc
+    _G.C_Item = savedCItem
+    _G.GetItemInfo = savedGetItemInfo
+    Mock.currentTime = savedTime17
+    tocAddonTable.ChatListener.ResetCooldowns()
+    tocAddonTable.Consensus.ResetClaims()
+end
+
 print("\n--- All Unit Tests Passed Successfully ---")

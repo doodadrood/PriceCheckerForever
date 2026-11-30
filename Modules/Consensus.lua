@@ -146,6 +146,9 @@ function PCF.Consensus.ComputeQuality(itemId, source, timestamp)
     if source == nil or source == "No Data" then
         return TIER_NO_DATA, 0, 0
     end
+    if source == "BoP" then
+        return TIER_TSM_FRESH, 0, 0
+    end
     if type(source) == "string" and source:find("^Vendor") then
         return TIER_VENDOR, 0, 0
     end

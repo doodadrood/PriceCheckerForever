@@ -62,7 +62,27 @@ local function CheckCooldown(sender)
     return true
 end
 
+local function IsItemUncachedOnClient(itemId)
+    if not itemId or IsSecret(itemId) then return false end
+    if not _G.C_Item or type(_G.C_Item.IsItemDataCachedByID) ~= "function" or type(_G.C_Item.RequestLoadItemDataByID) ~= "function" then
+        return false
+    end
+    if type(_G.C_Item.DoesItemExistByID) == "function" then
+        local okExist, exists = pcall(_G.C_Item.DoesItemExistByID, itemId)
+        if okExist and exists == false then
+            return false
+        end
+    end
+    local okCached, isCached = pcall(_G.C_Item.IsItemDataCachedByID, itemId)
+    return okCached and isCached == false
+end
+
 local function BuildPriceResponse(itemLink, itemId, quantity)
+    if PCF.ProviderRegistry and PCF.ProviderRegistry.IsBindOnPickup and PCF.ProviderRegistry.IsBindOnPickup(itemLink, itemId) then
+        local bopMsg = string.format("Price check for %s: That's BoP you silly goose", itemLink)
+        return bopMsg, nil, "BoP", nil
+    end
+
     local ahPrice, ahSource, ahTimestamp = PCF.ProviderRegistry.ResolveAHPrice(itemLink, itemId)
     local vendorPrice = PCF.ProviderRegistry.GetVendorPrice and PCF.ProviderRegistry.GetVendorPrice(itemLink, itemId)
 
@@ -128,6 +148,15 @@ function PCF.ChatListener.DispatchPriceReply(itemLink, itemId, channel, target, 
         if not target or IsSecret(target) then
             return false
         end
+        if source == "No Data" and IsItemUncachedOnClient(itemId) and _G.C_Timer and type(_G.C_Timer.After) == "function" then
+            local safeTarget = target
+            pcall(_G.C_Item.RequestLoadItemDataByID, itemId)
+            _G.C_Timer.After(0.25, function()
+                local freshMsg = BuildPriceResponse(itemLink, itemId, quantity)
+                SendChatMessage(freshMsg, "WHISPER", nil, safeTarget)
+            end)
+            return true, responseMsg
+        end
         SendChatMessage(responseMsg, "WHISPER", nil, target)
         return true, responseMsg
     elseif upperChannel == "GUILD" then
@@ -136,17 +165,26 @@ function PCF.ChatListener.DispatchPriceReply(itemLink, itemId, channel, target, 
         end
         -- No real AH data here (nothing, or vendor price only): ask guild peers for just this
         -- item, whether or not we end up answering, so we have it next time.
+        local isBoP = (source == "BoP")
         local hasAHData = price and price > 0 and not (type(source) == "string" and source:find("^Vendor"))
-        if not hasAHData and PCF.MeshSync and PCF.MeshSync.RequestItem then
+        if not hasAHData and not isBoP and PCF.MeshSync and PCF.MeshSync.RequestItem then
             PCF.MeshSync.RequestItem(itemId)
         end
         PCF.Consensus.DispatchGuildResponse(itemId, function()
-            -- Re-resolve at send time: peer data may have arrived while we waited our turn
+            -- Re-resolve at send time: peer data or item cache may have arrived while we waited our turn
             local freshMsg = BuildPriceResponse(itemLink, itemId, quantity)
             SendChatMessage(freshMsg, "GUILD")
         end, source, timestamp)
         return true, responseMsg
     elseif upperChannel == "PARTY" or upperChannel == "RAID" or upperChannel == "SAY" or upperChannel == "INSTANCE_CHAT" then
+        if source == "No Data" and IsItemUncachedOnClient(itemId) and _G.C_Timer and type(_G.C_Timer.After) == "function" then
+            pcall(_G.C_Item.RequestLoadItemDataByID, itemId)
+            _G.C_Timer.After(0.25, function()
+                local freshMsg = BuildPriceResponse(itemLink, itemId, quantity)
+                SendChatMessage(freshMsg, upperChannel)
+            end)
+            return true, responseMsg
+        end
         SendChatMessage(responseMsg, upperChannel)
         return true, responseMsg
     end

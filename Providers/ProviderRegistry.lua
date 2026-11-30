@@ -85,6 +85,97 @@ local function CacheExternalProviderPrice(providerName, itemId, price, externalT
     end
 end
 
+local function IsSecret(val)
+    if val == nil then return false end
+    if PCF and PCF.IsSecret then
+        return PCF.IsSecret(val)
+    end
+    if _G.issecretvalue then
+        local ok, isSec = pcall(_G.issecretvalue, val)
+        if ok and isSec then
+            return true
+        end
+    end
+    if _G.canaccessvalue then
+        local ok, canAccess = pcall(_G.canaccessvalue, val)
+        if ok and not canAccess then
+            return true
+        end
+    end
+    return false
+end
+
+local function IsNonAuctionableBindType(bindType)
+    if type(bindType) ~= "number" or IsSecret(bindType) then
+        return false
+    end
+    local itemBind = _G.Enum and _G.Enum.ItemBind
+    local bindOnAcquire = (itemBind and itemBind.OnAcquire) or _G.LE_ITEM_BIND_ON_ACQUIRE or 1
+    local bindQuest = (itemBind and itemBind.Quest) or _G.LE_ITEM_BIND_QUEST or 4
+    if bindType == bindOnAcquire or bindType == bindQuest or bindType == 5 then
+        return true
+    end
+    if bindType == 7 or bindType == 8 or bindType == 9 then
+        return true
+    end
+    if itemBind then
+        if (itemBind.ToBnetAccount and bindType == itemBind.ToBnetAccount)
+            or (itemBind.ToWoWAccount and bindType == itemBind.ToWoWAccount)
+            or (itemBind.ToBnetAccountUntilEquipped and bindType == itemBind.ToBnetAccountUntilEquipped)
+        then
+            return true
+        end
+    end
+    return false
+end
+
+local function QueryBindTypeTarget(target)
+    if not target or IsSecret(target) then
+        return nil, false
+    end
+
+    if _G.C_Item and _G.C_Item.GetItemInfo then
+        local ok, itemName, _, _, _, _, _, _, _, _, _, _, _, _, bindType = pcall(_G.C_Item.GetItemInfo, target)
+        if ok and itemName ~= nil and not IsSecret(itemName) then
+            if type(bindType) == "number" and not IsSecret(bindType) then
+                return bindType, true
+            end
+            return nil, true
+        end
+    end
+
+    if _G.GetItemInfo then
+        local ok, itemName, _, _, _, _, _, _, _, _, _, _, _, _, bindType = pcall(_G.GetItemInfo, target)
+        if ok and itemName ~= nil and not IsSecret(itemName) then
+            if type(bindType) == "number" and not IsSecret(bindType) then
+                return bindType, true
+            end
+            return nil, true
+        end
+    end
+
+    return nil, false
+end
+
+local function IsBindOnPickup(itemLink, itemId)
+    local bindType, found = QueryBindTypeTarget(itemId)
+    if bindType == nil and itemLink and itemLink ~= itemId then
+        local linkBindType, linkFound = QueryBindTypeTarget(itemLink)
+        if linkBindType ~= nil then
+            bindType = linkBindType
+        end
+        found = found or linkFound
+    end
+
+    if not found and itemId and not IsSecret(itemId) and _G.C_Item and type(_G.C_Item.RequestLoadItemDataByID) == "function" then
+        pcall(_G.C_Item.RequestLoadItemDataByID, itemId)
+    end
+
+    return IsNonAuctionableBindType(bindType)
+end
+
+PCF.ProviderRegistry.IsBindOnPickup = IsBindOnPickup
+
 local function GetVendorPrice(itemLink, itemId)
     local target = itemId or itemLink
     if not target then return nil end
