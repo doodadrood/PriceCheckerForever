@@ -554,7 +554,15 @@ local function IsPCFPriceLine(text)
         or SafeFind(text, "^Recipe%s+Price:") ~= nil
 end
 
-local function UpdateOrAddTooltipPriceLines(tooltip, desiredLines)
+local function HasTooltipDataProcessor()
+    return (_G.TooltipDataProcessor
+        and _G.TooltipDataProcessor.AddTooltipPostCall
+        and _G.Enum
+        and _G.Enum.TooltipDataType
+        and _G.Enum.TooltipDataType.Item) ~= nil
+end
+
+local function UpdateOrAddTooltipPriceLines(tooltip, desiredLines, allowShow)
     if not tooltip or type(desiredLines) ~= "table" or #desiredLines == 0 then
         return
     end
@@ -592,13 +600,14 @@ local function UpdateOrAddTooltipPriceLines(tooltip, desiredLines)
         end
     end
 
-    if tooltip.Show then
+    if allowShow and tooltip.Show then
         pcall(tooltip.Show, tooltip)
     end
 end
 
-function PCF.Tooltip.OnTooltipSetItem(tooltip, tooltipData)
+function PCF.Tooltip.OnTooltipSetItem(tooltip, tooltipData, allowShow)
     if not tooltip or IsForbiddenTooltip(tooltip) then return end
+    local shouldShow = (allowShow == true) or (allowShow == nil and not HasTooltipDataProcessor())
 
     pcall(function()
         local state = GetTooltipState(tooltip, true)
@@ -760,9 +769,9 @@ function PCF.Tooltip.OnTooltipSetItem(tooltip, tooltipData)
                 else
                     craftedLine = "   Item Price: ??"
                 end
-                UpdateOrAddTooltipPriceLines(tooltip, { craftedLine, recipeLine })
+                UpdateOrAddTooltipPriceLines(tooltip, { craftedLine, recipeLine }, shouldShow)
             else
-                UpdateOrAddTooltipPriceLines(tooltip, { recipeLine })
+                UpdateOrAddTooltipPriceLines(tooltip, { recipeLine }, shouldShow)
             end
             return
         end
@@ -792,16 +801,17 @@ function PCF.Tooltip.OnTooltipSetItem(tooltip, tooltipData)
             lineText = "AH  Price: ??"
         end
 
-        UpdateOrAddTooltipPriceLines(tooltip, { lineText })
+        UpdateOrAddTooltipPriceLines(tooltip, { lineText }, shouldShow)
     end)
 end
 
 function PCF.Tooltip.RefreshVisibleTooltip()
-    if _G.GameTooltip and (not _G.GameTooltip.IsShown or _G.GameTooltip:IsShown()) then
-        PCF.Tooltip.OnTooltipSetItem(_G.GameTooltip)
+    if _G.InCombatLockdown and _G.InCombatLockdown() then return end
+    if _G.GameTooltip and not IsForbiddenTooltip(_G.GameTooltip) and (not _G.GameTooltip.IsShown or _G.GameTooltip:IsShown()) then
+        PCF.Tooltip.OnTooltipSetItem(_G.GameTooltip, nil, false)
     end
-    if _G.ItemRefTooltip and (not _G.ItemRefTooltip.IsShown or _G.ItemRefTooltip:IsShown()) then
-        PCF.Tooltip.OnTooltipSetItem(_G.ItemRefTooltip)
+    if _G.ItemRefTooltip and not IsForbiddenTooltip(_G.ItemRefTooltip) and (not _G.ItemRefTooltip.IsShown or _G.ItemRefTooltip:IsShown()) then
+        PCF.Tooltip.OnTooltipSetItem(_G.ItemRefTooltip, nil, false)
     end
 end
 
@@ -917,7 +927,7 @@ local function ApplyExplicitTooltipItem(tooltip, rawLink, rawId, stackCount)
     end
 
     if needsRefresh and state.renderedOnce then
-        PCF.Tooltip.OnTooltipSetItem(tooltip)
+        PCF.Tooltip.OnTooltipSetItem(tooltip, nil, not HasTooltipDataProcessor())
     end
 end
 
@@ -929,7 +939,7 @@ local function HookTooltip(tooltip, skipScriptSetItem)
         if not skipScriptSetItem then
             pcall(function()
                 tooltip:HookScript("OnTooltipSetItem", function(self)
-                    PCF.Tooltip.OnTooltipSetItem(self)
+                    PCF.Tooltip.OnTooltipSetItem(self, nil, true)
                 end)
             end)
         end
@@ -977,11 +987,7 @@ local function IsSupportedItemTooltip(tooltip)
 end
 
 function PCF.Tooltip.Init()
-    local hasTooltipDataProcessor = (_G.TooltipDataProcessor
-        and _G.TooltipDataProcessor.AddTooltipPostCall
-        and _G.Enum
-        and _G.Enum.TooltipDataType
-        and _G.Enum.TooltipDataType.Item) ~= nil
+    local hasTooltipDataProcessor = HasTooltipDataProcessor()
 
     HookTooltip(_G.GameTooltip, hasTooltipDataProcessor)
     HookTooltip(_G.ItemRefTooltip, hasTooltipDataProcessor)
@@ -993,7 +999,7 @@ function PCF.Tooltip.Init()
             _G.TooltipDataProcessor.AddTooltipPostCall(_G.Enum.TooltipDataType.Item, function(tooltip, data)
                 if IsSupportedItemTooltip(tooltip) then
                     HookTooltip(tooltip, true)
-                    PCF.Tooltip.OnTooltipSetItem(tooltip, data)
+                    PCF.Tooltip.OnTooltipSetItem(tooltip, data, false)
                 end
             end)
             PCF.Tooltip._processorHooked = true
